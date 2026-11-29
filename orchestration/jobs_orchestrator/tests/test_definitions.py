@@ -20,7 +20,10 @@ class DefinitionsTests(unittest.TestCase):
 
         job = defs.resolve_job_def("gdelt_gkg_sample_job")
         self.assertEqual(job.asset_layer.executable_asset_keys, {AssetKey("gdelt_gkg_sample")})
-        self.assertEqual(len(defs.sensors), 1)  # Existing SerpAPI sensor only.
+        self.assertEqual(
+            {sensor.name for sensor in defs.sensors},
+            {"serpapi_load_jobs_sensor", "gdelt_gkg_latest_sensor"},
+        )
         self.assertFalse(defs.schedules)
 
 

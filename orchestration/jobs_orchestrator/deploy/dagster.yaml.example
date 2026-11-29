@@ -15,6 +15,9 @@ run_coordinator:
       - key: workload
         value: serpapi_load_jobs
         limit: 1
+      - key: workload
+        value: gdelt_gkg_ingest
+        limit: 1
 run_launcher:
   module: dagster._core.launcher
   class: DefaultRunLauncher

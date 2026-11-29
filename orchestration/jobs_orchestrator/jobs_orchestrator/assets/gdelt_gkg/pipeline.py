@@ -1,4 +1,4 @@
-"""One manually selected latest English batch, with durable restart safety."""
+"""Ingest a single English batch with durable restart safety."""
 
 from datetime import datetime, timezone
 import base64
@@ -9,6 +9,7 @@ import tempfile
 
 from .contract import load_contract
 from .download import download_archive, fetch_latest
+from .manifest import GkgBatchRef
 from .parser import ContentRejected, json_bytes, stage_parsed
 from .storage import ArchiveStore, StorageConflict
 
@@ -140,6 +141,11 @@ def ingest_one_batch(batch, contract, client, bucket="jobs_data_platform_prod", 
 def ingest_latest(storage_resource, bucket="jobs_data_platform_prod", temp_dir=None):
     contract = load_contract()  # Configuration precedes HTTP and ADC/client creation.
     batch = fetch_latest()
+    return ingest_one_batch(batch, contract, storage_resource.storage_client, bucket, temp_dir)
+
+
+def ingest_pinned(batch: GkgBatchRef, storage_resource, bucket="jobs_data_platform_prod", temp_dir=None):
+    contract = load_contract()
     return ingest_one_batch(batch, contract, storage_resource.storage_client, bucket, temp_dir)
 
 

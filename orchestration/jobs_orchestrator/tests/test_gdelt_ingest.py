@@ -10,9 +10,17 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 import zipfile
 
+from dagster import (
+    DagsterInstance,
+    DagsterInvalidConfigError,
+    ReexecutionOptions,
+    build_sensor_context,
+    execute_job,
+    reconstructable,
+)
 from google.api_core.exceptions import NotFound, PreconditionFailed
 
 from jobs_orchestrator.assets.gdelt_gkg.contract import Contract, load_contract
@@ -20,7 +28,10 @@ from jobs_orchestrator.assets.gdelt_gkg.download import DownloadFailure, _retry,
 from jobs_orchestrator.assets.gdelt_gkg.manifest import GkgBatchRef
 from jobs_orchestrator.assets.gdelt_gkg.parser import ContentRejected
 from jobs_orchestrator.assets.gdelt_gkg.pipeline import ingest_one_batch, ingest_latest
+from jobs_orchestrator.assets.gdelt_gkg.sensor import gdelt_gkg_latest_sensor
 from jobs_orchestrator.assets.gdelt_gkg.storage import StorageConflict
+from jobs_orchestrator.definitions import defs
+from jobs_orchestrator.resources.gdelt_storage import GdeltStorageResource
 
 STAMP = "20261024020000"
 RAW = f"gdelt/raw/{STAMP}.gkg.csv.zip"
@@ -38,6 +49,10 @@ def archive(body=None, name=None):
 
 def batch(data):
     return GkgBatchRef(f"https://data.gdeltproject.org/gdeltv2/{STAMP}.gkg.csv.zip", len(data), hashlib.md5(data).hexdigest())
+
+
+def resolve_ingest_job():
+    return defs.resolve_job_def("gdelt_gkg_ingest_job")
 
 
 class FakeBlob:
@@ -414,6 +429,62 @@ class ConfigurationAndDownloadTests(unittest.TestCase):
             result = job.execute_in_process()
             self.assertTrue(result.success)
             client.assert_not_called()
+
+    def test_pinned_job_and_dagster_reexecution_use_the_sensor_reference(self):
+        data = archive()
+        ref = batch(data)
+        client = FakeStorage()
+        with patch("jobs_orchestrator.assets.gdelt_gkg.sensor.fetch_latest", return_value=ref):
+            (request,) = gdelt_gkg_latest_sensor.evaluate_tick(build_sensor_context()).run_requests
+
+        run_config = {**request.run_config, "execution": {"config": {"in_process": {}}}}
+        with (
+            DagsterInstance.local_temp(overrides={"telemetry": {"enabled": False}}) as instance,
+            patch.object(GdeltStorageResource, "storage_client", new_callable=PropertyMock, return_value=client),
+            patch("jobs_orchestrator.assets.gdelt_gkg.pipeline.fetch_latest", side_effect=AssertionError("must not fetch latest")) as latest,
+            patch("jobs_orchestrator.assets.gdelt_gkg.sample._open", return_value=io.BytesIO(data)) as opened,
+            patch("jobs_orchestrator.assets.gdelt_gkg.pipeline.ingest_one_batch", wraps=ingest_one_batch) as ingest,
+        ):
+            job = reconstructable(resolve_ingest_job)
+            initial = execute_job(job, instance=instance, run_config=run_config, raise_on_error=True)
+            replay = execute_job(job, instance=instance, reexecution_options=ReexecutionOptions(initial.run_id), raise_on_error=True)
+            self.assertTrue(initial.success)
+            self.assertTrue(replay.success)
+            self.assertEqual(instance.get_run_by_id(initial.run_id).tags["workload"], "gdelt_gkg_ingest")
+            self.assertEqual(instance.get_run_by_id(replay.run_id).tags["workload"], "gdelt_gkg_ingest")
+            self.assertEqual(instance.get_run_by_id(replay.run_id).run_config, run_config)
+            self.assertEqual([invocation.args[0] for invocation in ingest.call_args_list], [ref, ref])
+            latest.assert_not_called()
+            opened.assert_called_once_with(ref.source_url)
+            (first_materialization,) = initial.asset_materializations_for_node("gdelt_gkg_ingest")
+            (replay_materialization,) = replay.asset_materializations_for_node("gdelt_gkg_ingest")
+            self.assertEqual(first_materialization.metadata["status"].value, "complete")
+            self.assertEqual(replay_materialization.metadata["status"].value, "already_complete")
+
+    def test_invalid_pin_fails_without_falling_back_to_http_or_using_gcs(self):
+        ref = batch(archive())
+        valid = {"source_url": ref.source_url, "expected_size_bytes": ref.expected_size_bytes, "expected_md5": ref.expected_md5}
+        invalid_pins = [
+            None,
+            {},
+            {**valid, "source_url": "https://example.com/20261024020000.gkg.csv.zip"},
+            {**valid, "source_url": ref.source_url.replace(STAMP, "20261024020500")},
+            {**valid, "expected_size_bytes": 0},
+            {**valid, "expected_size_bytes": True},
+            {**valid, "expected_md5": "not an MD5"},
+        ]
+        with (
+            patch("jobs_orchestrator.assets.gdelt_gkg.pipeline.fetch_latest") as latest,
+            patch("jobs_orchestrator.assets.gdelt_gkg.sample._open") as opened,
+            patch.object(GdeltStorageResource, "storage_client", new_callable=PropertyMock) as client,
+        ):
+            job = resolve_ingest_job()
+            for pin in invalid_pins:
+                with self.subTest(pin=pin), self.assertRaises((DagsterInvalidConfigError, ValueError)):
+                    job.execute_in_process(run_config={"ops": {"gdelt_gkg_ingest": {"config": {"pinned_batch": pin}}}})
+        latest.assert_not_called()
+        opened.assert_not_called()
+        client.assert_not_called()
 
     def test_retries_three_total_and_permanent_http(self):
         from urllib.error import HTTPError
