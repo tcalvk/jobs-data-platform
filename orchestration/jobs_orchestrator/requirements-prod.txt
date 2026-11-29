@@ -3,3 +3,4 @@ dagster-dbt==0.29.15
 dagster-gcp==0.29.15
 duckdb==1.5.5
 PyYAML==6.0.3
+psycopg[binary]==3.3.9
