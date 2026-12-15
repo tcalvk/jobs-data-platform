@@ -1,0 +1,14 @@
+# Append to compose.yaml alone after stopping a failed HA bootstrap.
+services:
+  jobmanager:
+    volumes:
+      - flink-rollback:/opt/flink/pilot-state
+    environment:
+      GDELT_ROLLBACK: 'true'
+      FLINK_START_MODE: restore
+      FLINK_RESTORE_PATH: ${FLINK_RESTORE_PATH:?provide the pre-migration checkpoint URI}
+  taskmanager:
+    volumes:
+      - flink-rollback:/opt/flink/pilot-state
+volumes:
+  flink-rollback:

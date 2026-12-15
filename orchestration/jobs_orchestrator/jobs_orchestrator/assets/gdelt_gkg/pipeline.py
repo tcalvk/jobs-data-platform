@@ -138,9 +138,11 @@ def ingest_one_batch(batch, contract, client, bucket="jobs_data_platform_prod", 
         return {"status": "complete", "batch_id": batch_id, "contract_version": contract.version, "row_count": rows}
 
 
-def ingest_latest(storage_resource, bucket="jobs_data_platform_prod", temp_dir=None):
+def ingest_latest(storage_resource, bucket="jobs_data_platform_prod", temp_dir=None, *, on_batch=None):
     contract = load_contract()  # Configuration precedes HTTP and ADC/client creation.
     batch = fetch_latest()
+    if on_batch is not None:
+        on_batch(batch)
     return ingest_one_batch(batch, contract, storage_resource.storage_client, bucket, temp_dir)
 
 

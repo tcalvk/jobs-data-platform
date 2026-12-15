@@ -22,7 +22,7 @@ class DefinitionsTests(unittest.TestCase):
         self.assertEqual(job.asset_layer.executable_asset_keys, {AssetKey("gdelt_gkg_sample")})
         self.assertEqual(
             {sensor.name for sensor in defs.sensors},
-            {"serpapi_load_jobs_sensor", "gdelt_gkg_latest_sensor"},
+            {"serpapi_load_jobs_sensor", "gdelt_gkg_latest_sensor", "gdelt_kafka_live_sensor", "gdelt_kafka_phase1_failure_sensor"},
         )
         self.assertFalse(defs.schedules)
 

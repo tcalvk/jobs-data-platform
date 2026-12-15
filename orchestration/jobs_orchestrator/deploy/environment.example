@@ -16,3 +16,9 @@ SLACK_NOTIFICATIONS_ENABLED=false
 # SLACK_NOTIFICATION_TIMEOUT_SECONDS=3
 # Optional; omit unless this is the externally reachable base URL for this Dagster UI.
 # DAGSTER_WEB_URL=https://replace-with-dagster-host
+
+# Phase 2 pilot is off until separately authorized and configured.
+GDELT_KAFKA_PUBLISH_ENABLED=false
+# GDELT_KAFKA_ARCHIVE_BUCKET=replace-with-authorized-phase1-archive-bucket
+# GDELT_KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+# GDELT_KAFKA_START_AFTER_STORAGE_ID=replace-with-dagster-cutover-id

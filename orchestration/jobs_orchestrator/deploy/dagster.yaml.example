@@ -18,6 +18,13 @@ run_coordinator:
       - key: workload
         value: gdelt_gkg_ingest
         limit: 1
+# The GDELT Kafka publish ops declare pool="gdelt_kafka_publish"; serialize
+# them explicitly so a copied config cannot run concurrent publishers.
+concurrency:
+  pools:
+    default_limit: 1
+    pool_limits:
+      gdelt_kafka_publish: 1
 run_launcher:
   module: dagster._core.launcher
   class: DefaultRunLauncher

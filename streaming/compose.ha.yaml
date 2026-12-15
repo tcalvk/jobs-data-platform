@@ -1,0 +1,41 @@
+# Overlay only: docker compose -f compose.yaml -f compose.ha.yaml ...
+services:
+  kafka:
+    restart: unless-stopped
+  zk:
+    image: zookeeper:3.9.3@sha256:9980cafbff742c15b339811ae829faa61c69154606ec504223560da9d31acd43
+    networks: [gdelt]
+    restart: unless-stopped
+    init: true
+    healthcheck:
+      test: [CMD-SHELL, 'zkServer.sh status | grep -q "Mode: standalone"']
+      interval: 3s
+      timeout: 5s
+      retries: 12
+    environment:
+      ZOO_ADMINSERVER_ENABLED: 'false'
+      JVMFLAGS: -Xmx128m
+      ZOO_AUTOPURGE_PURGEINTERVAL: '1'
+    volumes:
+      - zk-data:/data
+      - zk-log:/datalog
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: '3'}
+  jobmanager:
+    restart: unless-stopped
+    depends_on:
+      zk:
+        condition: service_healthy
+    environment:
+      GDELT_HA: 'true'
+      FLINK_START_MODE: ha-recover
+      FLINK_RESTORE_PATH: ''
+  taskmanager:
+    restart: unless-stopped
+    environment:
+      GDELT_HA: 'true'
+volumes:
+  flink-rollback:
+  zk-data:
+  zk-log:
