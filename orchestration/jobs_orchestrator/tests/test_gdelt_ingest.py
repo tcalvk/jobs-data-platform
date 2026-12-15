@@ -86,6 +86,14 @@ class FakeBlob:
         self.bucket.downloads.append(self.name)
         Path(path).write_bytes(data)
 
+    def download_to_file(self, file_obj, *, raw_download, if_generation_match, retry):
+        assert retry is None and raw_download is True
+        data, _, generation = self.bucket.objects[self.name]
+        assert if_generation_match == generation
+        self.bucket.downloads.append(self.name)
+        for offset in range(0, len(data), 8192):
+            file_obj.write(data[offset:offset + 8192])
+
     def delete(self, *, if_generation_match, retry):
         assert retry is None
         assert if_generation_match == self.bucket.objects[self.name][2]

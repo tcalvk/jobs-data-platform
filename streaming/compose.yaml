@@ -1,0 +1,181 @@
+name: gdelt-pilot
+
+x-kafka-image: &kafka-image apache/kafka:4.1.2@sha256:5cc2a2fd93fa2687b44015eee04fb2c3edd9e526bd64bf8bec5ff1e268772e0e
+
+x-pilot-service: &pilot-service
+  networks: [gdelt]
+  init: true
+  # The pilot must be started explicitly; an operator chooses how to restore a job.
+  restart: "no"
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-flink-environment: &flink-environment
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  GDELT_DEDUP_WINDOW_SECONDS: ${GDELT_DEDUP_WINDOW_SECONDS:-3600}
+  FLINK_CHECKPOINT_INTERVAL_SECONDS: ${FLINK_CHECKPOINT_INTERVAL_SECONDS:-10}
+  MAX_LOG_FILE_NUMBER: "2"
+  FLINK_PROPERTIES: |
+    jobmanager.rpc.address: jobmanager
+    rest.address: jobmanager
+    jobmanager.memory.process.size: 1024m
+    taskmanager.memory.process.size: 1280m
+    taskmanager.numberOfTaskSlots: 1
+    parallelism.default: 1
+    restart-strategy.type: fixed-delay
+    restart-strategy.fixed-delay.attempts: 15
+    restart-strategy.fixed-delay.delay: 10s
+    execution.checkpointing.interval: ${FLINK_CHECKPOINT_INTERVAL_SECONDS:-10}s
+    execution.checkpointing.storage: filesystem
+    execution.checkpointing.dir: file:///opt/flink/pilot-state/checkpoints
+    execution.checkpointing.savepoint-dir: file:///opt/flink/pilot-state/savepoints
+    execution.checkpointing.num-retained: 2
+    execution.checkpointing.externalized-checkpoint-retention: RETAIN_ON_CANCELLATION
+
+x-flink-service: &flink-service
+  <<: *pilot-service
+  build: .
+  stop_grace_period: 30s
+  volumes:
+    - flink-state:/opt/flink/pilot-state
+
+services:
+  kafka:
+    <<: *pilot-service
+    image: *kafka-image
+    cpus: 1.0
+    mem_limit: 1024m
+    stop_grace_period: 30s
+    # Keep broker and GC activity in Docker's bounded logs, not extra log files.
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        export KAFKA_LOG4J_OPTS=-Dlog4j2.configurationFile=/etc/kafka/gdelt-log4j2.yaml
+        export KAFKA_GC_LOG_OPTS=-Xlog:gc:stdout
+        exec /etc/kafka/docker/run
+    environment:
+      CLUSTER_ID: 5L6g3nShT-eMCtK--X86sw
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_DEFAULT_REPLICATION_FACTOR: "1"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_OFFSETS_TOPIC_NUM_PARTITIONS: "1"
+      KAFKA_OFFSETS_TOPIC_SEGMENT_BYTES: "16777216"
+      KAFKA_OFFSETS_RETENTION_MINUTES: "1440"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_NUM_PARTITIONS: "1"
+      KAFKA_TRANSACTION_STATE_LOG_SEGMENT_BYTES: "16777216"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      # A 2 MiB archive row can expand to 12 MiB escaped JSON. Leave room
+      # for metadata and Kafka overhead above the 16 MiB producer request cap.
+      KAFKA_MESSAGE_MAX_BYTES: "20971520"
+      KAFKA_SOCKET_REQUEST_MAX_BYTES: "33554432"
+      KAFKA_REPLICA_FETCH_MAX_BYTES: "20971520"
+      KAFKA_REPLICA_FETCH_RESPONSE_MAX_BYTES: "33554432"
+      # Three one-partition topics default to ~384 MiB combined, before
+      # segment/cleanup lag and internal topics. These are not disk quotas.
+      KAFKA_LOG_RETENTION_MS: ${KAFKA_RETENTION_MS:-86400000}
+      KAFKA_LOG_RETENTION_BYTES: "134217728"
+      KAFKA_LOG_ROLL_MS: "900000"
+      KAFKA_LOG_SEGMENT_BYTES: "33554432"
+      KAFKA_LOG_RETENTION_CHECK_INTERVAL_MS: "60000"
+      KAFKA_LOG_SEGMENT_DELETE_DELAY_MS: "60000"
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx384m
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+      - type: bind
+        source: ./docker/kafka-log4j2.yaml
+        target: /etc/kafka/gdelt-log4j2.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - KAFKA_HEAP_OPTS='-Xms32m -Xmx128m' /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list
+      interval: 20s
+      timeout: 10s
+      retries: 6
+      start_period: 40s
+
+  topic-init:
+    <<: *pilot-service
+    image: *kafka-image
+    cpus: 0.5
+    mem_limit: 256m
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_HEAP_OPTS: -Xms32m -Xmx128m
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        for topic in gdelt.articles gdelt.articles.normalized gdelt.workforce_news; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 \
+            --create --if-not-exists --topic "$$topic" \
+            --partitions 1 --replication-factor 1 --config cleanup.policy=delete
+        done
+
+  jobmanager:
+    <<: *flink-service
+    cpus: 0.75
+    mem_limit: 1280m
+    depends_on:
+      topic-init:
+        condition: service_completed_successfully
+    environment:
+      <<: *flink-environment
+      # fresh: unused state volume and no restore path. restore: retained
+      # file: URI inside /opt/flink/pilot-state. Recreate, do not restart,
+      # the JobManager to apply either mode (there is no default).
+      FLINK_START_MODE: ${FLINK_START_MODE:-}
+      FLINK_RESTORE_PATH: ${FLINK_RESTORE_PATH:-}
+    command: ["standalone-job"]
+    healthcheck:
+      # The standalone job and all its tasks must be RUNNING (not just REST).
+      test:
+        - CMD-SHELL
+        - |
+          jobs=$$(curl -fsS --max-time 3 http://localhost:8081/jobs/overview) &&
+          printf '%s\n' "$$jobs" | grep -Eq '"state"[[:space:]]*:[[:space:]]*"RUNNING"' &&
+          running=$$(printf '%s\n' "$$jobs" | sed -nE 's/.*"running"[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p') &&
+          total=$$(printf '%s\n' "$$jobs" | sed -nE 's/.*"total"[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p') &&
+          [ "$${running:-0}" -gt 0 ] && [ "$$running" = "$$total" ]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 40s
+
+  taskmanager:
+    <<: *flink-service
+    cpus: 1.25
+    mem_limit: 1536m
+    depends_on:
+      jobmanager:
+        condition: service_started
+    environment: *flink-environment
+    command: ["taskmanager"]
+
+networks:
+  # Compose names this <project>_gdelt. No host port bindings or external routes.
+  gdelt:
+    driver: bridge
+    internal: true
+
+volumes:
+  kafka-data:
+  flink-state:

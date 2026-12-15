@@ -1,0 +1,9 @@
+# Append to compose.yaml + compose.ha.yaml for the first launch only.
+services:
+  jobmanager:
+    volumes:
+      - flink-rollback:/opt/flink/manual-snapshot
+    restart: 'no'
+    environment:
+      FLINK_START_MODE: ha-migrate
+      FLINK_RESTORE_PATH: ${FLINK_RESTORE_PATH:?provide a verified manual checkpoint URI}

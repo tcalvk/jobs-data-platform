@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!docker/
+!docker/flink-entrypoint.sh
+!flink/
+!flink/target/
+!flink/target/gdelt-streaming.jar

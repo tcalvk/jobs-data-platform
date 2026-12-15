@@ -31,6 +31,9 @@ dbt/target/
 dbt/dbt_packages/
 dbt/logs/
 
+# Flink Maven output (local build)
+streaming/flink/target/
+
 # streamlit_app
 streamlit_app/.streamlit/
 

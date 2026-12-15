@@ -1,6 +1,6 @@
 """Production ingestion, separate from the resource-free M1 inspector."""
 
-from dagster import Config, MaterializeResult, asset, define_asset_job
+from dagster import AssetExecutionContext, Config, MaterializeResult, asset, define_asset_job
 from pydantic import Field, field_validator
 
 from jobs_orchestrator.resources.gdelt_storage import GdeltStorageResource
@@ -32,12 +32,18 @@ class GkgIngestConfig(Config):
 
 
 @asset(group_name="gdelt_gkg")
-def gdelt_gkg_ingest(config: GkgIngestConfig, gdelt_storage: GdeltStorageResource) -> MaterializeResult:
+def gdelt_gkg_ingest(context: AssetExecutionContext, config: GkgIngestConfig, gdelt_storage: GdeltStorageResource) -> MaterializeResult:
+    def log_batch(batch: GkgBatchRef) -> None:
+        context.log.info(f"Resolved Phase 1 GDELT batch ID: {batch.timestamp:%Y%m%d%H%M%S}:gkg:english")
+
     if config.pinned_batch is None:
-        metadata = ingest_latest(gdelt_storage, config.bucket, config.temp_dir)
+        metadata = ingest_latest(gdelt_storage, config.bucket, config.temp_dir, on_batch=log_batch)
     else:
         batch = config.pinned_batch.to_batch_ref()
+        log_batch(batch)
         metadata = ingest_pinned(batch, gdelt_storage, config.bucket, config.temp_dir)
+    if metadata["status"] in {"complete", "already_complete"}:
+        metadata = {**metadata, "archive_bucket": config.bucket}
     return MaterializeResult(metadata=metadata)
 
 
